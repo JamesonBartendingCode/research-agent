@@ -6,7 +6,7 @@ How it works:
   1. PLAN     - breaks your topic into sub-questions (saved to state.json)
   2. RESEARCH - loops: searches the web for one question, Gemini writes notes
   3. REVIEW   - every N steps, looks for gaps and adds new questions
-  4. REPORT   - when the time/step limit is hit, writes report.md
+  4. REPORT   - when the time/step limita is hit, writes report.md
 
 If it stops, run it again - it resumes from state.json.
 
@@ -31,7 +31,10 @@ MAX_HOURS = float(os.getenv("MAX_HOURS", "5.5"))      # GitHub kills jobs at 6h,
 MAX_STEPS = int(os.getenv("MAX_STEPS", "80"))         # 1 Tavily credit per step
 REVIEW_EVERY = int(os.getenv("REVIEW_EVERY", "10"))   # gap review every N steps
 PAUSE_SECONDS = int(os.getenv("PAUSE_SECONDS", "180"))  # 3 min x 80 steps ~ 4-5 hours
-MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")  # copy exact ID from AI Studio
+# Models to try, in order. If one isn't available to your key, the next is used.
+# Set GEMINI_MODEL to force a specific one.
+MODELS = [os.getenv("GEMINI_MODEL")] if os.getenv("GEMINI_MODEL") else [
+    "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
 STATE_FILE = "state.json"
 REPORT_FILE = "report.md"
 # ----------------------------------------------------------------------------------------
@@ -61,13 +64,23 @@ def ask(prompt, want_json=False):
     config = types.GenerateContentConfig(
         response_mime_type="application/json" if want_json else "text/plain")
     for attempt in range(6):
+        if not MODELS:
+            raise SystemExit("No working Gemini model. Check the model names / API key.")
+        model = MODELS[0]
         try:
-            resp = gemini.models.generate_content(model=MODEL, contents=prompt, config=config)
+            resp = gemini.models.generate_content(model=model, contents=prompt, config=config)
             text = resp.text or ""
             return json.loads(text) if want_json else text
         except json.JSONDecodeError:
             print("  bad JSON from model, retrying")
         except Exception as e:
+            msg = str(e)
+            if "404" in msg or "NOT_FOUND" in msg:
+                print(f"  model {model} not available, trying next model")
+                MODELS.pop(0)
+                continue
+            if "API key" in msg or "PERMISSION_DENIED" in msg or "401" in msg or "403" in msg:
+                raise SystemExit(f"API key problem - check the GEMINI_API_KEY secret: {msg}")
             wait = 60 * (attempt + 1)
             print(f"  Gemini error ({e}); retrying in {wait}s")
             time.sleep(wait)
